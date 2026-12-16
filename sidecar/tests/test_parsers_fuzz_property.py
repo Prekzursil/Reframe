@@ -44,8 +44,9 @@ import json
 from types import SimpleNamespace
 from typing import Any
 
-from hypothesis import given
+from hypothesis import assume, given
 from hypothesis import strategies as st
+from media_studio.features import caption_polish as CP
 from media_studio.features import edit_plan_prompt as EPP
 from media_studio.features import media_compat as MC
 from media_studio.features import select as SEL
@@ -312,3 +313,59 @@ def test_inv_t5_edit_plan_canonical_roundtrip(text: str) -> None:
     reparsed = EP.from_json(canonical)
     assert reparsed == plan
     assert EP.to_json(reparsed) == canonical
+
+
+# --------------------------------------------------------------------------- #
+# INV-T6 — caption_polish.redistribute_cue_text: the T1 translation
+# re-segmentation step is TOTAL on arbitrary reply text and honors the hard
+# timing contract (same count, same index/start/end/speaker, new dicts)
+# --------------------------------------------------------------------------- #
+_cues = st.lists(
+    st.fixed_dictionaries(
+        {
+            "index": st.integers(min_value=1, max_value=50),
+            "start": st.floats(min_value=0.0, max_value=1000.0, allow_nan=False, allow_infinity=False),
+            "end": st.floats(min_value=0.0, max_value=1000.0, allow_nan=False, allow_infinity=False),
+            "text": st.text(max_size=30),
+        },
+        optional={"speaker": st.text(max_size=12)},
+    ),
+    min_size=0,
+    max_size=5,
+)
+
+
+@given(_cues, _any_texts)
+def test_inv_t6_redistribute_total_and_timing(cues: list[dict[str, Any]], reply: str) -> None:
+    out = CP.redistribute_cue_text(cues, reply)
+    assert len(out) == len(cues)
+    for original, new in zip(cues, out, strict=True):
+        assert new is not original
+        assert new["index"] == original["index"]
+        assert new["start"] == original["start"]
+        assert new["end"] == original["end"]
+        assert new.get("speaker") == original.get("speaker")
+
+
+# --------------------------------------------------------------------------- #
+# INV-T7 — split_text_proportional: piece count == weight count and
+# losslessness (every non-whitespace char of the text lands in exactly one
+# piece, in order — no clause of a translation can be silently dropped).
+# Scoped to >=1 piece: weights==[] is the documented empty return (there is
+# no piece to land in); the production caller derives weights from a
+# NON-EMPTY cue list, so the degenerate shape is unreachable there.
+# --------------------------------------------------------------------------- #
+_weights = st.lists(
+    st.floats(min_value=0.0, max_value=1000.0, allow_nan=False, allow_infinity=False),
+    min_size=0,
+    max_size=5,
+)
+
+
+@given(_any_texts, _weights)
+def test_inv_t7_split_text_proportional_count_and_lossless(text: str, weights: list[float]) -> None:
+    assume(weights)
+    pieces = CP.split_text_proportional(text, weights)
+    assert len(pieces) == len(weights)
+    body = " ".join(str(text or "").split())
+    assert "".join(pieces).replace(" ", "") == body.replace(" ", "")
