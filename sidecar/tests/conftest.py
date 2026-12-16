@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from typing import Any
 
 import pytest
@@ -51,7 +52,23 @@ settings.register_profile(
     print_blob=False,
     suppress_health_check=[HealthCheck.too_slow],
 )
-settings.load_profile("ci")
+# The DEEP exploration profile for the fuzz/property layer — the local receipt
+# documented in test_parsers_fuzz_property.py (INV-* invariants). Opt in with
+# REFRAME_HYPOTHESIS_PROFILE=deep; CI never sets the variable, so the blocking
+# gate stays on the bounded 75-example "ci" profile and its wall-time budget
+# is unchanged. Same determinism guarantees (derandomize + no database); only
+# the example count differs, and print_blob is ON so a deep-run failure comes
+# with a byte-reproducible replay blob.
+settings.register_profile(
+    "deep",
+    max_examples=10_000,
+    deadline=None,
+    derandomize=True,
+    database=None,
+    print_blob=True,
+    suppress_health_check=[HealthCheck.too_slow],
+)
+settings.load_profile(os.environ.get("REFRAME_HYPOTHESIS_PROFILE", "ci"))
 
 
 @pytest.fixture()
