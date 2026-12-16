@@ -689,3 +689,57 @@ class TestRegister:
         mc.register(resolver=lambda vid: None, proxies_dir=tmp_path)
         with pytest.raises(ValueError):
             mc.register(resolver=lambda vid: None, proxies_dir=tmp_path)
+
+
+# --------------------------------------------------------------------------- #
+# malformed-but-valid-JSON probe shapes (fuzz INV-M2 guards)
+# --------------------------------------------------------------------------- #
+class TestClassifyMalformedProbeShapes:
+    """Regression pair for the INV-M2 fuzz finding (test_parsers_fuzz_property).
+
+    A truthy NON-OBJECT ``disposition`` or ``format`` in an otherwise-valid
+    ffprobe JSON reply used to raise AttributeError inside classify — which
+    runs OUTSIDE _classify_path's probe try/except, so the exception escaped
+    the RPC handler instead of producing a verdict. These pin the fixed,
+    defined behavior branch-for-branch (the Hypothesis suite proves totality;
+    these examples make the 100%-branch gate deterministic).
+    """
+
+    def test_non_object_disposition_is_treated_as_absent(self):
+        # attached_pic is unreadable => the codec check proceeds as if no
+        # disposition block existed; h264 in an mp4-family container plays.
+        probe = {
+            "streams": [{"codec_type": "video", "codec_name": "h264", "disposition": "garbage"}],
+            "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+        }
+        verdict, _reason = mc.classify(probe, "v.mp4")
+        assert verdict == mc.VERDICT_PLAYABLE
+
+    def test_non_object_disposition_still_blocks_unplayable_codec(self):
+        probe = {
+            "streams": [{"codec_type": "video", "codec_name": "mpeg4", "disposition": ["x"]}],
+            "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+        }
+        verdict, reason = mc.classify(probe, "v.mp4")
+        assert verdict == mc.VERDICT_PROXY
+        assert "mpeg4" in reason
+
+    def test_non_object_format_falls_through_to_remux(self):
+        # A non-object format block carries no format_name: the container is
+        # unknown, so playable streams go to remux — never playable.
+        probe = {
+            "streams": [{"codec_type": "video", "codec_name": "h264"}],
+            "format": "garbage",
+        }
+        verdict, reason = mc.classify(probe, "v.mp4")
+        assert verdict == mc.VERDICT_REMUX
+        assert "unknown" in reason
+
+    def test_non_object_disposition_falsy_is_still_guarded(self):
+        # Falsy non-object (None) already took the `or {}` path; pinned here so
+        # both sides of the new isinstance branch stay covered.
+        probe = {
+            "streams": [{"codec_type": "video", "codec_name": "h264", "disposition": None}],
+            "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2"},
+        }
+        assert mc.classify(probe, "v.mp4")[0] == mc.VERDICT_PLAYABLE

@@ -133,7 +133,16 @@ def _stream_block_reason(stream: dict[str, Any]) -> str | None:
     codec_type = stream.get("codec_type")
     codec = str(stream.get("codec_name") or "").lower()
     if codec_type == "video":
-        disposition = stream.get("disposition") or {}
+        # MALFORMED-INPUT GUARD (fuzz finding, INV-M2 in test_parsers_fuzz_property):
+        # ``disposition`` is an object in every real ffprobe reply, but classify()
+        # is a PURE function over arbitrary probe dicts and a truthy non-object
+        # (str/list/int) used to raise AttributeError inside the RPC handler —
+        # classify is called OUTSIDE _classify_path's probe try/except, so the
+        # exception escaped as a 500 instead of a verdict. A non-object
+        # disposition carries no ``attached_pic`` flag: treat it as absent.
+        disposition = stream.get("disposition")
+        if not isinstance(disposition, dict):
+            disposition = {}
         if disposition.get("attached_pic"):
             return None
         if codec in PLAYABLE_VIDEO_CODECS:
@@ -175,7 +184,15 @@ def classify(probe: dict[str, Any], in_path: str) -> tuple[str, str]:
         reason = _stream_block_reason(stream)
         if reason:
             return VERDICT_PROXY, reason
-    fmt = probe.get("format") or {}
+    # MALFORMED-INPUT GUARD (fuzz finding, INV-M2 in test_parsers_fuzz_property):
+    # same class as the disposition guard above — a truthy non-object ``format``
+    # (e.g. a truncated-but-valid-JSON ffprobe reply) used to raise
+    # AttributeError here. A non-object format block carries no ``format_name``:
+    # treat it as missing, which falls through to the non-playable-container
+    # verdicts (remux/proxy), never playable.
+    fmt = probe.get("format")
+    if not isinstance(fmt, dict):
+        fmt = {}
     format_name = str(fmt.get("format_name") or "")
     if _container_playable(format_name, in_path):
         return VERDICT_PLAYABLE, "all streams playable in a playable container"
